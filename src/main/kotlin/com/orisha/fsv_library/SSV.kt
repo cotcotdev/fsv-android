@@ -39,6 +39,12 @@ class SSV {
 
     // ── Companion: constants + file utilities ─────────────────────────────────
     companion object {
+        private const val AUTH_CERT_LABEL = "Certificat d'Authentification CPS"
+        private val SHA256_DIGEST_INFO_PREFIX = byteArrayOf(
+            0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86.toByte(), 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
+        )
+
         init {
             try {
                 System.loadLibrary("cps3_pkcs11")
@@ -69,6 +75,12 @@ class SSV {
                 println("Library fsv-mobile loaded successfully")
             } catch (e: UnsatisfiedLinkError) {
                 System.err.println("Failed to load Library: $e")
+            }
+            try {
+                System.loadLibrary("fsv-auth")
+                Log.i("SSV", "Library fsv-auth loaded successfully")
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e("SSV", "Failed to load fsv-auth", e)
             }
         }
 
@@ -238,6 +250,10 @@ class SSV {
         bufferCert: Array<ByteArray>, bufferDN: Array<ByteArray>,
         outCertSize: IntArray, outErrorCode: IntArray, outErrorLabel: Array<ByteArray>
     ): Char
+
+    private external fun signWithCertJNI(
+        extraObject: Any, sesamIniPath: String, pin: String, certLabel: String, data: ByteArray, outErrorCode: IntArray
+    ): ByteArray?
 
     private external fun hasCardJNI(extraObject: Any, sesamIniPath: String, resourceName: String): Boolean
 
@@ -689,6 +705,38 @@ class SSV {
                 }
                 val buffer = SSVHelper.toByteBuffer(json.toString())
                 handleResponse(cr, buffer, arrayOf(buffer.limit()).toIntArray(), callbackJava)
+            } catch (e: Exception) {
+                callbackJava(e.message, null)
+            }
+        }
+    }
+
+    /** SHA256withRSA (PKCS#1 v1.5) avec la clé du certificat d'authentification CPS. */
+    fun signAuth(
+        data: ByteArray,
+        callbackJava: (String?, ByteBuffer?) -> Int
+    ) {
+        checkPinCodeValidityTerm()
+        FsvThreadManager.handler.post {
+            try {
+                clearLastErrorJNI()
+                val outErrorCode = intArrayOf(0)
+                // DigestInfo SHA-256 (PKCS#1 v1.5) : signé en CKM_RSA_PKCS = SHA256withRSA
+                val digestInfo = SHA256_DIGEST_INFO_PREFIX +
+                    java.security.MessageDigest.getInstance("SHA-256").digest(data)
+                val sig = signWithCertJNI(
+                    getExtraObject(), getSesamIniPathInternal(),
+                    pinCode, AUTH_CERT_LABEL, digestInfo, outErrorCode
+                )
+                if (sig == null) {
+                    val code = outErrorCode[0]
+                    setLastErrorJNI(code, "PKCS11 0x%X".format(code), "signAuth")
+                    callbackJava(code.toString(), null)
+                } else {
+                    val json = JSONObject().put("encrypted_data", Base64.encodeToString(sig, Base64.NO_WRAP)).toString()
+                    val buffer = SSVHelper.toByteBuffer(json)
+                    handleResponse(0.toChar(), buffer, intArrayOf(buffer.limit()), callbackJava)
+                }
             } catch (e: Exception) {
                 callbackJava(e.message, null)
             }

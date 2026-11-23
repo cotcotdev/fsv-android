@@ -10,6 +10,11 @@ android {
     defaultConfig {
         minSdk = 24
         version = "1.0.0"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
 
     compileOptions {
